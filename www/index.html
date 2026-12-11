@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>jobsearch</title>
+<style>
+:root{--color-fg:#ececec;--color-fg-muted:#a0a0a0;--color-panel:#1b1b1b;--color-bg:#0d0d0d;--color-border-line:#303030;--color-ok:#6bc58a;--color-warn:#e0a24a;
+--cds-gap-xs:.25rem;--cds-gap-sm:.5rem;--cds-gap-md:.75rem;--cds-gap-xl:1.25rem;--cds-pad-xs:.25rem;--cds-pad-sm:.5rem;--cds-pad-md:.75rem;--cds-pad-lg:1rem;--cds-radius:12px;
+--cds-font-size-title:1.7rem;--cds-font-size-heading:1.1rem;--cds-font-size-body:1rem;--cds-font-size-caption:.8rem;--cds-font-weight-medium:500;
+--font-anthropic-sans:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;--font-anthropic-serif:Georgia,serif;
+--cds-chart-grid:#303030;--cds-chart-muted:#6b6b6b;--cds-chart-reference:#a0a0a0;--cds-chart-status-critical:#c9524a;
+--cds-surface-popover:#262626;--cds-border:#404040;--cds-text-secondary:#a0a0a0;--cds-shadow-popover:0 4px 14px #0008;--cds-dur-slow:.3s}
+@media (prefers-color-scheme:light){:root{--color-fg:#1a1a1a;--color-fg-muted:#666;--color-panel:#fff;--color-bg:#f4f3ef;--color-border-line:#ddd;--cds-chart-grid:#ddd;--cds-chart-muted:#aaa;--cds-surface-popover:#fff;--cds-border:#ccc}}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--color-bg);color:var(--color-fg);font-family:var(--font-anthropic-sans)}
+#app{padding:max(1rem,env(safe-area-inset-top)) 1rem 2rem}
+.dash-select{background:var(--color-panel);color:var(--color-fg);border:1px solid var(--color-border-line);border-radius:8px;padding:.35rem .5rem;font:inherit}
+#gate{display:grid;gap:.75rem;max-width:22rem;margin:30vh auto 0;padding:1rem;text-align:center}
+#gate input,#gate button{font:inherit;padding:.7rem;border-radius:10px;border:1px solid var(--color-border-line);background:var(--color-panel);color:var(--color-fg)}
+#gate button{background:#4a7fd9;color:#fff;border:0}
+#err{color:#e0675f;min-height:1.2em}
+#sync{position:fixed;bottom:0;inset-inline:0;z-index:50;text-align:center;font-size:.8rem;padding:.35rem .5rem calc(.35rem + env(safe-area-inset-bottom));background:var(--color-panel);color:var(--color-fg-muted);border-top:1px solid var(--color-border-line)}
+</style></head><body>
+<div id="gate"><h2 dir="ltr">jobsearch</h2><input id="pw" type="password" placeholder="סיסמה" autocomplete="current-password"><button id="go">פתח</button><div id="err"></div></div>
+<div id="sync" hidden></div>
+<div id="app" hidden></div>
+<script src="d3.min.js"></script>
+<script src="cfg.enc.js"></script>
+<script>
+const b64=(s)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function decrypt(pw,e){
+  const enc=new TextEncoder();
+  const km=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveKey']);
+  const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64(e.s),iterations:200000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['decrypt']);
+  const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(e.i)},key,b64(e.c));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+let booted=false;
+function boot(DATA){
+  booted=true;
+  const reg={}, calcs={};
+  const dash={colors:['#4a7fd9','#c9524a','#8a63c8','#4aa68a'],
+    data(id){ if(calcs[id]){ const c=calcs[id]; return {status:'ok',data:c.fn(...c.inputs.map(i=>DATA[i]))}; } return DATA[id]?{status:'ok',data:DATA[id]}:{status:'empty',data:[]}; },
+    calc(id,o){ calcs[id]=o; },
+    draw(id,fn){ if(fn) reg[id]=fn; const f=reg[id]; if(!f) return; document.querySelectorAll('[data-draw="'+id+'"]').forEach(el=>f(el)); }};
+  window.dash=dash;
+  const app=document.getElementById('app');
+  app.innerHTML=DATA.__html; app.hidden=false; document.getElementById('gate').hidden=true;
+  const s=document.createElement('script'); s.textContent=DATA.__js; document.body.appendChild(s);
+}
+const msg=(t)=>{document.getElementById('err').textContent=t;};
+const bar=(t)=>{const b=document.getElementById('sync'); b.textContent=t; b.hidden=!t;};
+const stamp=(n)=>{const m=/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(n||''); if(!m) return ''; const d=new Date(Date.UTC(+m[1],m[2]-1,+m[3],+m[4],+m[5],+m[6])); return d.toLocaleString('he-IL',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'});};
+const API='https://www.googleapis.com/drive/v3/files';
+async function latest(cfg){
+  const q=encodeURIComponent("'"+cfg.folder+"' in parents and trashed=false and name contains 'jobsearch_data_'");
+  const r=await fetch(API+'?q='+q+'&orderBy=name%20desc&pageSize=1&fields=files(id,name)&key='+cfg.key,{cache:'no-store'});
+  if(!r.ok) throw new Error('list '+r.status);
+  const f=(await r.json()).files||[]; if(!f.length) throw new Error('empty folder'); return f[0];
+}
+async function download(cfg,id){
+  const r=await fetch(API+'/'+id+'?alt=media&key='+cfg.key,{cache:'no-store'});
+  if(!r.ok) throw new Error('download '+r.status); return r.text();
+}
+async function open_(pw){
+  let cfg;
+  try{ cfg=await decrypt(pw,window.__CFG); localStorage.setItem('jfk',pw); }
+  catch(e){ msg('סיסמה שגויה'); localStorage.removeItem('jfk'); return; }
+  const cName=localStorage.getItem('jf_name'), cBlob=localStorage.getItem('jf_blob');
+  if(cBlob){ try{ boot(await decrypt(pw,JSON.parse(cBlob))); bar('נתונים מ-'+stamp(cName)+' · בודק עדכון…'); }catch(e){ localStorage.removeItem('jf_blob'); localStorage.removeItem('jf_name'); } }
+  if(!booted) msg('טוען נתונים מ-Drive…');
+  try{
+    const f=await latest(cfg);
+    if(f.name===cName && booted){ bar('מעודכן · '+stamp(cName)); setTimeout(()=>bar(''),4000); return; }
+    const txt=await download(cfg,f.id); const D=await decrypt(pw,JSON.parse(txt));
+    try{ localStorage.setItem('jf_blob',txt); localStorage.setItem('jf_name',f.name); }catch(e){}
+    if(booted){ location.reload(); return; }
+    boot(D); bar('מעודכן · '+stamp(f.name)); setTimeout(()=>bar(''),4000);
+  }catch(e){
+    if(booted) bar('אין חיבור · מוצגים נתונים מ-'+stamp(cName));
+    else msg('לא ניתן לטעון נתונים. בדוק חיבור לרשת ונסה שוב.');
+  }
+}
+document.getElementById('go').onclick=()=>open_(document.getElementById('pw').value);
+document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')open_(e.target.value)});
+const saved=localStorage.getItem('jfk'); if(saved) open_(saved);
+</script></body></html>
